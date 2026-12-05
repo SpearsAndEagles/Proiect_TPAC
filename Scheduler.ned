@@ -22,6 +22,9 @@ simple Scheduler
         double schedulingPeriod @unit(ms) = default(1 ms);
         int channelsCount = default(10);
         int gateSize;
+        string schedulingType = default("WRR"); // "WRR" sau "PF"
+        bool useChannelFading = default(false); // false = WRR clasic; true = canal radio cu fading
+        double pfWindow = default(50.0);        // fereastra de mediere (tc) pentru Proportional Fair
         //@display("i=block/dispatch");
 
     gates:
