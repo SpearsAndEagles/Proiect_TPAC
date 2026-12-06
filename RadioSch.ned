@@ -24,11 +24,11 @@ int usersCount;
 
 submodules:
 scheduler: Scheduler {
-    gateSize = usersCount;
+    gateSize = parent.usersCount;
 //@display("p=120,40");
 }
 sink: Sink {
-gateSize = usersCount;
+gateSize = parent.usersCount;
 //@display("p=120,200");
 }
 user[usersCount]: User {
