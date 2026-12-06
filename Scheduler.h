@@ -17,6 +17,7 @@
 #define __SCHED_TST_SCHEDULER_H_
 
 #include <omnetpp.h>
+#include <string>
 
 using namespace omnetpp;
 
@@ -30,17 +31,34 @@ public:
     virtual ~Scheduler();
 
 private:
+    enum {
+        MAX_USERS = 10,
+        MAX_CHANNELS = 64
+    };
+
     cMessage *selfMsg;
     int NrUsers;
     int NrOfChannels;
-    int q[10];                     // Lungimile raportate ale cozilor (NrUsers <= 10)
-    int NrBlocks[10];              // Blocurile alocate in ciclul curent
-    int userWeights[10];           // Ponderile/prioritatile utilizatorilor
-    int currentRRIndex;            // Indexul curent pentru rotatia Round Robin
-    long totalBlocksAllocated[10]; // Statistici: total blocuri primite de fiecare user
-    long totalCycles;              // Statistici: numar total de cicluri de scheduling
+    int q[MAX_USERS];                       // Lungimile raportate ale cozilor (NrUsers <= 10)
+    int NrBlocks[MAX_USERS];                // Blocurile alocate in ciclul curent
+    int userWeights[MAX_USERS];             // Ponderile/prioritatile utilizatorilor (WRR)
+    int currentRRIndex;                     // Indexul curent pentru rotatia Round Robin (WRR)
+    long totalBlocksAllocated[MAX_USERS];   // Statistici: total blocuri (pachete) primite de fiecare user
+    long totalChannelsAllocated[MAX_USERS]; // Statistici: total canale radio alocate fiecarui user
+    long totalCycles;                       // Statistici: numar total de cicluri de scheduling
 
+    // Parametri si stare pentru Proportional Fair (PF) & modelul de canal radio
+    std::string schedulingType;             // "WRR" sau "PF"
+    bool useChannelFading;                  // Activeaza calitatea variabila a canalului radio
+    double pfWindow;                        // Fereastra de mediere (tc) pentru PF
+    double avgChannelQuality[MAX_USERS];    // Calitatea medie a semnalului per user (distanta/SNR)
+    double instChannelQuality[MAX_USERS][MAX_CHANNELS]; // Calitatea instantanee pe canal
+    int channelCapacity[MAX_USERS][MAX_CHANNELS];       // Capacitatea instantanee in pachete (0..3)
+    double avgThroughput[MAX_USERS];        // Media mobila a throughput-ului R_bar[i] pentru PF
+
+    void generateChannelRates();
     void scheduleWeightedRoundRobin();
+    void scheduleProportionalFair();
 
 protected:
     virtual void initialize() override;
