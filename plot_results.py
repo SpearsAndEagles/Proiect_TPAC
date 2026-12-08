@@ -11,19 +11,14 @@ def load_scenario_csv(csv_path):
             data[alg].append(
                 {
                     "nl": float(row["NetworkLoad"]),
-                    "seeds": int(row["Seeds"]),
                     "u0": float(row["U0_Mean_ms"]),
                     "u0_std": float(row["U0_Std_ms"]),
                     "u1": float(row["U1_Mean_ms"]),
                     "u1_std": float(row["U1_Std_ms"]),
                     "u2": float(row["U2_Mean_ms"]),
                     "u2_std": float(row["U2_Std_ms"]),
-                    "p0": int(row["Delivered_U0"]),
-                    "p1": int(row["Delivered_U1"]),
-                    "p2": int(row["Delivered_U2"]),
                     "eff_load": float(row["EffectiveGoodputLoad"]),
                     "fade_pct": float(row["WastedFadedSlots_Pct"]),
-                    "jain": float(row["JainsFairness"]),
                 }
             )
     for alg in data:
@@ -39,7 +34,7 @@ def format_lat(val):
     return f"{val:.2f}"
 
 
-def plot_latency_chart(rows, main_title, subtitle, out_path, user_labels, theo_cap=None):
+def plot_latency_chart(rows, title, out_path, user_labels, eff_cap=None):
     nls = [r["nl"] for r in rows]
     u0 = [r["u0"] for r in rows]
     u1 = [r["u1"] for r in rows]
@@ -48,7 +43,7 @@ def plot_latency_chart(rows, main_title, subtitle, out_path, user_labels, theo_c
     u1s = [r["u1_std"] for r in rows]
     u2s = [r["u2_std"] for r in rows]
 
-    fig, ax = plt.subplots(figsize=(9.4, 5.8), dpi=150)
+    fig, ax = plt.subplots(figsize=(8.8, 5.2), dpi=160)
 
     colors = ["#1f77b4", "#ff7f0e", "#d62728"]
     markers = ["o", "s", "^"]
@@ -62,8 +57,9 @@ def plot_latency_chart(rows, main_title, subtitle, out_path, user_labels, theo_c
         ax.plot(nls, means, marker=marker, linewidth=2.2, markersize=6.5, color=color, label=label, zorder=3)
         lower = [max(0.26, m - s) for m, s in zip(means, stds)]
         upper = [m + s for m, s in zip(means, stds)]
-        ax.fill_between(nls, lower, upper, color=color, alpha=0.14, zorder=2)
+        ax.fill_between(nls, lower, upper, color=color, alpha=0.13, zorder=2)
 
+    # Minimal, clean callouts: endpoints, plus low-load split if inverted, plus major saturation knees
     for idx, x in enumerate(nls):
         pts = [
             (u2, colors[2], "U2"),
@@ -72,25 +68,21 @@ def plot_latency_chart(rows, main_title, subtitle, out_path, user_labels, theo_c
         ]
         for arr, color, tag in pts:
             val = arr[idx]
-            show = (
-                (val >= 2.5)
-                or (idx == len(nls) - 1)
-                or (idx == 0 and abs(u0[0] - u2[0]) > 0.25 and tag in ("U0", "U2"))
+            is_first_split = idx == 0 and abs(u0[0] - u2[0]) > 0.25 and tag in ("U0", "U2")
+            is_last = idx == len(nls) - 1
+            # Knee point: first point crossing >= 3 ms before the high plateau
+            prev_val = arr[idx - 1] if idx > 0 else 0.0
+            is_knee = (0 < idx < len(nls) - 2) and (val >= 2.8) and (prev_val < 15.0)
+            is_steep_96 = (
+                idx == len(nls) - 2
+                and (arr[-1] / max(0.01, val) >= 2.2)
+                and (val / max(0.01, arr[idx - 1]) >= 2.2)
             )
-            if not show:
+
+            if not (is_first_split or is_last or is_knee or is_steep_96):
                 continue
 
-            # On a linear X-axis, 0.92, 0.96, 0.98 are physically close horizontally;
-            # skip redundant plateau callouts at 0.96 (and 0.92 if already flat) unless steeply rising.
-            if idx == len(nls) - 2:  # NL = 0.96
-                steep = (arr[-1] / max(0.01, val) >= 2.0) and (val / max(0.01, arr[idx - 1]) >= 2.0)
-                if not steep:
-                    continue
-            if idx == len(nls) - 3 and val >= 500:  # NL = 0.92 already on high plateau
-                if arr[-1] / max(0.01, val) < 1.35:
-                    continue
-
-            if idx == len(nls) - 1:
+            if is_last:
                 others = [v for v, t in [(u0[-1], "U0"), (u1[-1], "U1"), (u2[-1], "U2")] if t != tag]
                 close_below = any(1.0 <= val / max(0.01, ov) < 2.3 for ov in others if ov <= val)
                 close_above = any(1.0 <= ov / max(0.01, val) < 2.3 for ov in others if ov > val)
@@ -102,24 +94,21 @@ def plot_latency_chart(rows, main_title, subtitle, out_path, user_labels, theo_c
                     offset = (-18, 0)
                 else:
                     offset = (-8, 8)
-            elif idx == 0:
+            elif is_first_split:
                 offset = (8, 8 if val == max(u0[0], u2[0]) else -13)
-            elif idx == len(nls) - 2:
+            elif is_steep_96:
                 offset = (-16, 5)
             else:
-                others_mid = [v for v, t in [(u0[idx], "U0"), (u1[idx], "U1"), (u2[idx], "U2")] if t != tag and v >= 2.5]
-                if any(1.0 <= ov / max(0.01, val) < 2.2 for ov in others_mid if ov > val):
-                    offset = (-12, -13)
-                else:
-                    offset = (-14, 7)
+                offset = (-13, 7)
 
+            label_str = f"{format_lat(val)} ms" if (is_last or is_first_split) else format_lat(val)
             ax.annotate(
-                f"{format_lat(val)} ms" if idx in (0, len(nls) - 1) else format_lat(val),
+                label_str,
                 xy=(x, val),
                 xytext=offset,
                 textcoords="offset points",
                 ha="center",
-                fontsize=8.1,
+                fontsize=8.2,
                 color=color,
                 fontweight="bold",
             )
@@ -128,30 +117,29 @@ def plot_latency_chart(rows, main_title, subtitle, out_path, user_labels, theo_c
     ax.set_ylim(0.26, 5200.0)
     ax.yaxis.set_major_formatter(ticker.FuncFormatter(lambda y, _: f"{y:g}"))
 
-    # True linear X-axis
     ax.set_xlim(0.16, 1.03)
     ax.set_xticks(nls + [1.00])
     ax.set_xticklabels([f"{nl:.2f}" for nl in nls] + ["1.00"], fontsize=8.8, rotation=35, ha="right")
 
-    ax.axvline(1.0, color="#333333", linestyle="--", linewidth=1.4, zorder=1)
+    ax.axvline(1.0, color="#333333", linestyle="--", linewidth=1.3, zorder=1)
     ax.text(
         1.006,
         0.31,
-        "Physical Ceiling (NL=1.0)",
+        "Maximum Physical Capacity (1.00)",
         rotation=90,
         ha="left",
         va="bottom",
-        fontsize=8.1,
+        fontsize=8.0,
         color="#333333",
         style="italic",
     )
 
-    if theo_cap is not None:
-        ax.axvline(theo_cap, color="#888888", linestyle=":", linewidth=1.3, zorder=1)
+    if eff_cap is not None:
+        ax.axvline(eff_cap, color="#888888", linestyle=":", linewidth=1.3, zorder=1)
         ax.text(
-            theo_cap - 0.008,
+            eff_cap - 0.008,
             0.31,
-            f"Blind Fade Limit (NL≈{theo_cap:.2f})",
+            f"Effective Capacity Limit (~{eff_cap:.2f})",
             rotation=90,
             ha="right",
             va="bottom",
@@ -160,83 +148,57 @@ def plot_latency_chart(rows, main_title, subtitle, out_path, user_labels, theo_c
             style="italic",
         )
 
-    peak = rows[-1]
-    info_text = (
-        f"5-Seed Avg @ NL={peak['nl']:.2f} (10s/run):\n"
-        f"Pkts: U0={peak['p0']:,} | U1={peak['p1']:,}\n"
-        f"      U2={peak['p2']:,} | Fair={peak['jain']:.4f}\n"
-        f"Goodput={peak['eff_load']:.3f} | Fade={peak['fade_pct']:.1f}%"
-    )
-    ax.text(
-        0.016,
-        0.73,
-        info_text,
-        transform=ax.transAxes,
-        fontsize=8.0,
-        family="monospace",
-        verticalalignment="top",
-        bbox=dict(boxstyle="round,pad=0.4", facecolor="#f8f9fa", edgecolor="#cccccc", alpha=0.93),
-        zorder=4,
-    )
+    ax.set_title(title, fontsize=12.2, fontweight="bold", pad=12)
+    ax.set_xlabel("Offered Network Load", fontsize=10.8)
+    ax.set_ylabel("Mean Packet Latency (ms, log scale)", fontsize=10.8)
+    ax.grid(True, which="major", linestyle="--", alpha=0.45)
+    ax.grid(True, which="minor", linestyle=":", alpha=0.20)
+    ax.legend(loc="upper left", frameon=True, fontsize=8.6)
 
-    fig.suptitle(main_title, fontsize=12.5, fontweight="bold", y=0.97)
-    ax.set_title(subtitle, fontsize=9.2, color="#444444", pad=10)
-    ax.set_xlabel("Offered Network Load (NL)", fontsize=11)
-    ax.set_ylabel("Mean Packet Latency (ms, log scale)", fontsize=11)
-    ax.grid(True, which="major", linestyle="--", alpha=0.48)
-    ax.grid(True, which="minor", linestyle=":", alpha=0.22)
-    ax.legend(loc="upper left", frameon=True, fontsize=8.5)
-
-    plt.tight_layout(rect=[0, 0, 1, 0.94])
+    plt.tight_layout()
     plt.savefig(out_path)
     plt.close(fig)
 
 
 def plot_goodput_and_fading(s1, s2, out_path):
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.4, 5.5), dpi=150)
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.2, 5.1), dpi=160)
 
     nls = [r["nl"] for r in s1["WRR"]]
 
-    # Left: Effective Goodput vs NL (linear X-axis)
-    ax1.plot([0.16, 1.0], [0.16, 1.0], linestyle="--", color="#555555", linewidth=1.4, label="Ideal 100% Delivery (y = NL)")
-    ax1.plot(nls, [r["eff_load"] for r in s1["WPF"]], marker="o", linewidth=2.3, color="#1f77b4", label="Scen 1: Weighted PF (p=0.75 all)")
-    ax1.plot(nls, [r["eff_load"] for r in s1["WRR"]], marker="o", linestyle="--", linewidth=2.1, color="#1f77b4", alpha=0.7, label="Scen 1: Blind WRR (p=0.75 all)")
-    ax1.plot(nls, [r["eff_load"] for r in s2["WPF"]], marker="^", linewidth=2.3, color="#2ca02c", label="Scen 2: Weighted PF (VIP Edge p=0.55..0.90)")
-    ax1.plot(nls, [r["eff_load"] for r in s2["WRR"]], marker="^", linestyle="--", linewidth=2.1, color="#d62728", label="Scen 2: Blind WRR (VIP Edge p=0.55..0.90)")
+    # Left: Delivered System Goodput
+    ax1.plot([0.16, 1.0], [0.16, 1.0], linestyle="--", color="#555555", linewidth=1.3, label="Ideal 100% Delivery")
+    ax1.plot(nls, [r["eff_load"] for r in s1["WPF"]], marker="o", linewidth=2.2, color="#1f77b4", label="Scenario 1 — Weighted Proportional Fair")
+    ax1.plot(nls, [r["eff_load"] for r in s1["WRR"]], marker="o", linestyle="--", linewidth=2.0, color="#1f77b4", alpha=0.7, label="Scenario 1 — Weighted Round Robin")
+    ax1.plot(nls, [r["eff_load"] for r in s2["WPF"]], marker="^", linewidth=2.2, color="#2ca02c", label="Scenario 2 — Weighted Proportional Fair")
+    ax1.plot(nls, [r["eff_load"] for r in s2["WRR"]], marker="^", linestyle="--", linewidth=2.0, color="#d62728", label="Scenario 2 — Weighted Round Robin")
 
-    ax1.set_title("System Goodput vs. Offered Network Load", fontsize=11.3, fontweight="bold")
-    ax1.set_xlabel("Offered Network Load (NL)", fontsize=10.5)
-    ax1.set_ylabel("Delivered Goodput (Normalized Load)", fontsize=10.5)
+    ax1.set_title("Delivered System Goodput vs. Offered Load", fontsize=11.3, fontweight="bold", pad=10)
+    ax1.set_xlabel("Offered Network Load", fontsize=10.5)
+    ax1.set_ylabel("Delivered Goodput (fraction of max capacity)", fontsize=10.5)
     ax1.set_xticks(nls + [1.00])
     ax1.set_xticklabels([f"{nl:.2f}" for nl in nls] + ["1.00"], fontsize=8.5, rotation=35, ha="right")
     ax1.set_xlim(0.16, 1.02)
     ax1.set_ylim(0.16, 1.03)
     ax1.grid(True, linestyle="--", alpha=0.45)
-    ax1.legend(loc="upper left", fontsize=8.3, frameon=True)
+    ax1.legend(loc="upper left", fontsize=8.4, frameon=True)
 
-    # Right: Percentage of Radio Channels Lost to Deep Fades (linear X-axis)
-    ax2.plot(nls, [r["fade_pct"] for r in s1["WRR"]], marker="o", linestyle="--", linewidth=2.2, color="#1f77b4", alpha=0.75, label="Scen 1: Blind WRR")
-    ax2.plot(nls, [r["fade_pct"] for r in s2["WRR"]], marker="^", linestyle="--", linewidth=2.2, color="#d62728", label="Scen 2: Blind WRR (VIP Edge)")
-    ax2.plot(nls, [r["fade_pct"] for r in s1["WPF"]], marker="o", linewidth=2.3, color="#1f77b4", label="Scen 1: Weighted PF")
-    ax2.plot(nls, [r["fade_pct"] for r in s2["WPF"]], marker="^", linewidth=2.3, color="#2ca02c", label="Scen 2: Weighted PF (VIP Edge)")
+    # Right: Radio Channels Lost to Signal Fading
+    ax2.plot(nls, [r["fade_pct"] for r in s1["WRR"]], marker="o", linestyle="--", linewidth=2.1, color="#1f77b4", alpha=0.75, label="Scenario 1 — Weighted Round Robin")
+    ax2.plot(nls, [r["fade_pct"] for r in s2["WRR"]], marker="^", linestyle="--", linewidth=2.1, color="#d62728", label="Scenario 2 — Weighted Round Robin")
+    ax2.plot(nls, [r["fade_pct"] for r in s1["WPF"]], marker="o", linewidth=2.2, color="#1f77b4", label="Scenario 1 — Weighted Proportional Fair")
+    ax2.plot(nls, [r["fade_pct"] for r in s2["WPF"]], marker="^", linewidth=2.2, color="#2ca02c", label="Scenario 2 — Weighted Proportional Fair")
 
-    ax2.set_title("Radio Spectrum Wasted to Deep Fades (%)", fontsize=11.3, fontweight="bold")
-    ax2.set_xlabel("Offered Network Load (NL)", fontsize=10.5)
-    ax2.set_ylabel("Faded / Wasted Radio Channels (%)", fontsize=10.5)
+    ax2.set_title("Radio Channels Lost to Signal Fading", fontsize=11.3, fontweight="bold", pad=10)
+    ax2.set_xlabel("Offered Network Load", fontsize=10.5)
+    ax2.set_ylabel("Channels Lost to Deep Fades (%)", fontsize=10.5)
     ax2.set_xticks(nls + [1.00])
     ax2.set_xticklabels([f"{nl:.2f}" for nl in nls] + ["1.00"], fontsize=8.5, rotation=35, ha="right")
     ax2.set_xlim(0.16, 1.02)
     ax2.set_ylim(0, 38)
     ax2.grid(True, linestyle="--", alpha=0.45)
-    ax2.legend(loc="upper left", fontsize=8.5, frameon=True)
+    ax2.legend(loc="upper left", fontsize=8.4, frameon=True)
 
-    fig.suptitle(
-        "Channel-Blind WRR vs. Opportunistic Weighted PF: System Goodput & Spectrum Efficiency",
-        fontsize=13,
-        fontweight="bold",
-        y=0.98,
-    )
-    plt.tight_layout(rect=[0, 0, 1, 0.93])
+    plt.tight_layout()
     plt.savefig(out_path)
     plt.close(fig)
 
@@ -245,52 +207,46 @@ def main():
     s1 = load_scenario_csv("scenario1_results.csv")
     s2 = load_scenario_csv("scenario2_results.csv")
 
-    sub_s1 = "Scenario 1 (Homogeneous Rayleigh Fading: p_good=0.75 all) | SimTime=10s × 5 Seeds | 10 Ch (1 ms TTI)"
     labels_s1 = [
-        "User[0] (Weight=3, p_good=0.75)",
-        "User[1] (Weight=2, p_good=0.75)",
-        "User[2] (Weight=1, p_good=0.75)",
+        "User 0 — High Priority (Weight 3, 75% channel availability)",
+        "User 1 — Medium Priority (Weight 2, 75% channel availability)",
+        "User 2 — Low Priority (Weight 1, 75% channel availability)",
     ]
     plot_latency_chart(
         s1["WRR"],
-        main_title="Scenario 1 — Channel-Blind WRR: Mean Latency vs. Network Load",
-        subtitle=sub_s1,
+        title="Scenario 1 — Weighted Round Robin: Mean Latency vs. Network Load",
         out_path="scen1_wrr_latency.png",
         user_labels=labels_s1,
-        theo_cap=0.75,
+        eff_cap=0.75,
     )
     plot_latency_chart(
         s1["WPF"],
-        main_title="Scenario 1 — Opportunistic Weighted PF (tc=50): Mean Latency vs. Network Load",
-        subtitle=sub_s1,
+        title="Scenario 1 — Weighted Proportional Fair: Mean Latency vs. Network Load",
         out_path="scen1_wpf_latency.png",
         user_labels=labels_s1,
     )
 
-    sub_s2 = "Scenario 2 ('VIP at Cell Edge': p_good={0.55, 0.75, 0.90}) | SimTime=10s × 5 Seeds | 10 Ch (1 ms TTI)"
     labels_s2 = [
-        "U0 VIP Edge (w=3, p_good=0.55)",
-        "U1 Mid-Cell (w=2, p_good=0.75)",
-        "U2 Near-BS (w=1, p_good=0.90)",
+        "User 0 — High Priority (Weight 3, 55% availability — cell edge)",
+        "User 1 — Medium Priority (Weight 2, 75% availability — mid-cell)",
+        "User 2 — Low Priority (Weight 1, 90% availability — near antenna)",
     ]
     plot_latency_chart(
         s2["WRR"],
-        main_title="Scenario 2 ('VIP at Cell Edge') — Channel-Blind WRR: Mean Latency vs. Network Load",
-        subtitle=sub_s2,
+        title="Scenario 2 — Weighted Round Robin: Mean Latency vs. Network Load",
         out_path="scen2_wrr_latency.png",
         user_labels=labels_s2,
-        theo_cap=0.70,
+        eff_cap=0.70,
     )
     plot_latency_chart(
         s2["WPF"],
-        main_title="Scenario 2 ('VIP at Cell Edge') — Opportunistic Weighted PF (tc=50): Mean Latency vs. NL",
-        subtitle=sub_s2,
+        title="Scenario 2 — Weighted Proportional Fair: Mean Latency vs. Network Load",
         out_path="scen2_wpf_latency.png",
         user_labels=labels_s2,
     )
 
     plot_goodput_and_fading(s1, s2, "comparison_goodput_fading.png")
-    print("Generated all 5 linear-X graphs successfully.")
+    print("Generated all 5 clean report-ready graphs.")
 
 
 if __name__ == "__main__":
