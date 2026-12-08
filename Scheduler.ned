@@ -23,8 +23,15 @@ simple Scheduler
         int channelsCount = default(10);
         int gateSize;
         string schedulingType = default("WRR"); // "WRR" sau "PF"
-        bool useChannelFading = default(false); // false = WRR clasic; true = canal radio cu fading
+        bool useChannelFading = default(false); // false = canal ideal (1 pkt/ch); true = Rayleigh fading (0 sau 1 pkt/ch)
+        bool useWeightsInPF = default(true);    // true = Weighted PF (foloseste ponderile userWeights); false = PF neponderat
         double pfWindow = default(50.0);        // fereastra de mediere (tc) pentru Proportional Fair
+        int weightUser0 = default(3);
+        int weightUser1 = default(2);
+        int weightUser2 = default(1);
+        double probGoodUser0 = default(0.75);   // probabilitatea ca un canal radio sa nu fie in deep fade pt User 0
+        double probGoodUser1 = default(0.75);   // probabilitatea ca un canal radio sa nu fie in deep fade pt User 1
+        double probGoodUser2 = default(0.75);   // probabilitatea ca un canal radio sa nu fie in deep fade pt User 2
         //@display("i=block/dispatch");
 
     gates:

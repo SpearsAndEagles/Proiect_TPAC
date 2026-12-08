@@ -17,6 +17,7 @@
 #define __SCHED_TST_SINK_H_
 
 #include <omnetpp.h>
+#include <vector>
 
 using namespace omnetpp;
 
@@ -30,6 +31,7 @@ private:
     simsignal_t lifetimeSignal;
     long totalPacketsReceived;
     long packetsPerUser[10];
+    std::vector<double> lifetimesPerUser[10];
 
 protected:
     virtual void initialize() override;

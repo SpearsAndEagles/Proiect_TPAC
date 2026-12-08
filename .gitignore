@@ -6,7 +6,13 @@
 *_m.h
 *.exe
 Makefile
+out/
+RadioSch
+RadioSch_dbg
 results/
+results_*.txt
+.settings/
+note.md
 
 # macOS
 .DS_Store

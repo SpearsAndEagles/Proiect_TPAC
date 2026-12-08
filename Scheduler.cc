@@ -14,8 +14,9 @@
 //
 
 #include "Scheduler.h"
-#include <fstream>
 #include <algorithm>
+#include <cmath>
+#include <fstream>
 
 Define_Module(Scheduler);
 
@@ -26,8 +27,10 @@ Scheduler::Scheduler()
     NrOfChannels = 10;
     currentRRIndex = 0;
     totalCycles = 0;
+    totalFadedChannels = 0;
     schedulingType = "WRR";
     useChannelFading = false;
+    useWeightsInPF = true;
     pfWindow = 50.0;
     for (int i = 0; i < MAX_USERS; i++) {
         q[i] = 0;
@@ -35,7 +38,8 @@ Scheduler::Scheduler()
         userWeights[i] = 1;
         totalBlocksAllocated[i] = 0;
         totalChannelsAllocated[i] = 0;
-        avgChannelQuality[i] = 1.0;
+        probGoodChannel[i] = 0.75;
+        avgChannelQuality[i] = 1.0 / (-std::log(0.75));
         avgThroughput[i] = 1.0;
         for (int c = 0; c < MAX_CHANNELS; c++) {
             instChannelQuality[i][c] = 1.0;
@@ -56,73 +60,71 @@ void Scheduler::initialize()
         throw cRuntimeError("Scheduler suporta cel mult %d utilizatori, gateSize=%d", MAX_USERS, NrUsers);
     }
 
-    if (hasPar("channelsCount"))
-    {
-        NrOfChannels = par("channelsCount").intValue();
-    }
-    else
-    {
-        NrOfChannels = 10;
-    }
+    NrOfChannels = hasPar("channelsCount") ? par("channelsCount").intValue() : 10;
     if (NrOfChannels > MAX_CHANNELS) {
         throw cRuntimeError("Scheduler suporta cel mult %d canale, channelsCount=%d", MAX_CHANNELS, NrOfChannels);
     }
 
     schedulingType = hasPar("schedulingType") ? par("schedulingType").stdstringValue() : "WRR";
     useChannelFading = hasPar("useChannelFading") ? par("useChannelFading").boolValue() : false;
+    useWeightsInPF = hasPar("useWeightsInPF") ? par("useWeightsInPF").boolValue() : true;
     pfWindow = hasPar("pfWindow") ? par("pfWindow").doubleValue() : 50.0;
 
     if (schedulingType != "WRR" && schedulingType != "PF") {
         throw cRuntimeError("schedulingType invalid: '%s' (foloseste 'WRR' sau 'PF')", schedulingType.c_str());
     }
 
-    // Proportional Fair necesita canal radio cu calitate variabila pentru a nu degenera intr-un RR simplu
-    if (schedulingType == "PF" && !useChannelFading) {
-        useChannelFading = true;
-    }
-
-    // Initializam ponderile/prioritatile utilizatorilor (WRR)
-    // Exemplu: User 0 (prioritate 3), User 1 (prioritate 2), User 2 (prioritate 1)
-    if (NrUsers >= 3) {
-        userWeights[0] = 3;
-        userWeights[1] = 2;
-        userWeights[2] = 1;
-    }
-    for (int i = 3; i < NrUsers; i++)
-    {
-        userWeights[i] = 1;
-    }
-
-    // Initializam calitatea medie a semnalului radio per utilizator (distante diferite fata de antena)
-    // User 0: aproape de antena (semnal bun), User 1: distanta medie, User 2: marginea celulei (semnal slab)
-    if (NrUsers >= 3) {
-        avgChannelQuality[0] = 1.5;
-        avgChannelQuality[1] = 1.0;
-        avgChannelQuality[2] = 0.6;
-    }
-    for (int i = 3; i < NrUsers; i++) {
-        avgChannelQuality[i] = 1.0;
-    }
-
+    // Initializam ponderile/prioritatile utilizatorilor din parametrii NED / omnetpp.ini
     for (int i = 0; i < MAX_USERS; i++) {
+        userWeights[i] = 1;
+        probGoodChannel[i] = 0.75;
+    }
+    if (NrUsers >= 1 && hasPar("weightUser0")) userWeights[0] = par("weightUser0").intValue();
+    if (NrUsers >= 2 && hasPar("weightUser1")) userWeights[1] = par("weightUser1").intValue();
+    if (NrUsers >= 3 && hasPar("weightUser2")) userWeights[2] = par("weightUser2").intValue();
+
+    if (NrUsers >= 1 && hasPar("probGoodUser0")) probGoodChannel[0] = par("probGoodUser0").doubleValue();
+    if (NrUsers >= 2 && hasPar("probGoodUser1")) probGoodChannel[1] = par("probGoodUser1").doubleValue();
+    if (NrUsers >= 3 && hasPar("probGoodUser2")) probGoodChannel[2] = par("probGoodUser2").doubleValue();
+
+    // Calculam SNR-ul mediu Rayleigh a.i. P(avgChannelQuality[i] * Exp(1) >= 1.0) == probGoodChannel[i]
+    for (int i = 0; i < MAX_USERS; i++) {
+        double p = probGoodChannel[i];
+        if (p >= 0.999999) {
+            avgChannelQuality[i] = 1e6;
+        } else if (p <= 1e-6) {
+            avgChannelQuality[i] = 1e-6;
+        } else {
+            avgChannelQuality[i] = 1.0 / (-std::log(p));
+        }
+
         q[i] = 0;
         NrBlocks[i] = 0;
         totalBlocksAllocated[i] = 0;
         totalChannelsAllocated[i] = 0;
-        avgThroughput[i] = 1.0;
+        // Initializam R_bar proportional cu ponderea astfel incat primele cicluri sa fie echilibrate
+        avgThroughput[i] = useWeightsInPF ? (double)std::max(1, userWeights[i]) : 1.0;
+
+        for (int c = 0; c < MAX_CHANNELS; c++) {
+            instChannelQuality[i][c] = 1.0;
+            channelCapacity[i][c] = 1;
+        }
     }
 
     currentRRIndex = 0;
     totalCycles = 0;
+    totalFadedChannels = 0;
 
     EV << "Scheduler Initializat: Type=" << schedulingType
        << ", useChannelFading=" << (useChannelFading ? "true" : "false")
+       << ", useWeightsInPF=" << (useWeightsInPF ? "true" : "false")
        << ", NrUsers=" << NrUsers
        << ", NrOfChannels=" << NrOfChannels
        << ", schedulingPeriod=" << par("schedulingPeriod").doubleValueInUnit("s") << "s" << endl;
     for (int i = 0; i < NrUsers; i++) {
-        EV << "  User[" << i << "] Pondere=" << userWeights[i]
-           << ", AvgChannelQuality=" << avgChannelQuality[i] << endl;
+        EV << "  User[" << i << "] Weight=" << userWeights[i]
+           << ", ProbGoodChannel=" << probGoodChannel[i]
+           << ", AvgSNR=" << avgChannelQuality[i] << endl;
     }
 
     selfMsg = new cMessage("selfMsg");
@@ -131,36 +133,30 @@ void Scheduler::initialize()
 
 void Scheduler::handleMessage(cMessage *msg)
 {
-    for (int i = 0; i < NrUsers; i++)
-    {
-        if (msg->arrivedOn("rxInfo", i))
-        {
+    for (int i = 0; i < NrUsers; i++) {
+        if (msg->arrivedOn("rxInfo", i)) {
             q[i] = (int)msg->par("ql_info").longValue();
             EV << "Scheduler Update: q[" << i << "] = " << q[i] << " la T=" << simTime() << endl;
             delete msg;
             return;
         }
     }
-    if (msg == selfMsg)
-    {
+
+    if (msg == selfMsg) {
         totalCycles++;
-        // Generam conditiile instantanee ale canalelor radio (fading) daca este activat
+
         if (useChannelFading) {
             generateChannelRates();
         }
 
-        // Rulam algoritmul de scheduling selectat
         if (schedulingType == "PF") {
             scheduleProportionalFair();
         } else {
             scheduleWeightedRoundRobin();
         }
 
-        for (int i = 0; i < NrUsers; i++)
-        {
-            if (NrBlocks[i] > 0)
-            {
-
+        for (int i = 0; i < NrUsers; i++) {
+            if (NrBlocks[i] > 0) {
                 q[i] = std::max(0, q[i] - NrBlocks[i]);
                 totalBlocksAllocated[i] += NrBlocks[i];
 
@@ -177,26 +173,19 @@ void Scheduler::handleMessage(cMessage *msg)
 
 void Scheduler::generateChannelRates()
 {
-    // Model Rayleigh fading per utilizator si per canal:
-    // calitatea instantanee = avgChannelQuality[i] * Exp(1)
-    // Mapare simplificata AMC (CQI -> pachete transmisibile pe un canal radio):
-    //   < 0.35  -> 0 pachete (deep fade / canal inutilizabil)
-    //   < 1.10  -> 1 pachet  (QPSK)
-    //   < 2.20  -> 2 pachete (16-QAM)
-    //   >= 2.20 -> 3 pachete (64-QAM)
+    // Model Rayleigh fading cu disponibilitate binara (0 sau 1 pachet per canal):
+    // Puterea instantanee qInst = avgChannelQuality[i] * Exp(1).
+    // Daca qInst >= 1.0 -> canal utilizabil (1 pachet); altfel -> deep fade (0 pachete).
+    // Prin constructie, P(channelCapacity[i][c] == 1) = exp(-1 / avgChannelQuality[i]) = probGoodChannel[i].
     for (int i = 0; i < NrUsers; i++) {
         for (int c = 0; c < NrOfChannels; c++) {
-            double qInst = avgChannelQuality[i] * exponential(1.0);
-            instChannelQuality[i][c] = qInst;
-
-            if (qInst < 0.35) {
-                channelCapacity[i][c] = 0;
-            } else if (qInst < 1.10) {
+            if (probGoodChannel[i] >= 0.999999) {
+                instChannelQuality[i][c] = 1e6;
                 channelCapacity[i][c] = 1;
-            } else if (qInst < 2.20) {
-                channelCapacity[i][c] = 2;
             } else {
-                channelCapacity[i][c] = 3;
+                double qInst = avgChannelQuality[i] * exponential(1.0);
+                instChannelQuality[i][c] = qInst;
+                channelCapacity[i][c] = (qInst >= 1.0) ? 1 : 0;
             }
         }
     }
@@ -204,97 +193,72 @@ void Scheduler::generateChannelRates()
 
 void Scheduler::scheduleWeightedRoundRobin()
 {
-
-    for (int i = 0; i < NrUsers; i++)
-    {
+    int channelsAssigned[MAX_USERS];
+    for (int i = 0; i < NrUsers; i++) {
         NrBlocks[i] = 0;
+        channelsAssigned[i] = 0;
     }
-
-    int channelsRemaining = NrOfChannels;
 
     int totalQueued = 0;
-    for (int i = 0; i < NrUsers; i++)
-    {
+    for (int i = 0; i < NrUsers; i++) {
         totalQueued += q[i];
     }
-
-    if (totalQueued == 0)
-    {
+    if (totalQueued == 0) {
         return;
     }
 
-    if (!useChannelFading) {
-        // Weighted Round Robin Oportunist (comportament original, 1 canal = 1 pachet):
-        // In fiecare runda, utilizatorii primesc blocuri proportional cu userWeights[i],
-        // limitat de cererea lor (q[i] - NrBlocks[i]) si de canalele ramase.
-        // Daca un utilizator cere mai putin sau si-a golit coada, blocurile ramase sunt
-        // redistribuite oportunist catre ceilalti utilizatori pana la epuizarea celor 10 canale.
-        bool progress = true;
-        while (channelsRemaining > 0 && progress) {
-            progress = false;
+    // WRR este channel-blind (nu are feedback CQI pe subcanale):
+    // Aloca utilizatorului i cel mult q[i] canale (deoarece presupune 1 canal = 1 pachet),
+    // impartite in runde proportionale cu userWeights[i].
+    // Apoi, pe fiecare canal alocat c, transmisia reuseste (1 pachet) doar daca
+    // canalul nu este in deep fade (channelCapacity[i][c] == 1).
+    int nextChannel = 0;
+    bool progress = true;
+    while (nextChannel < NrOfChannels && progress) {
+        progress = false;
 
-            for (int k = 0; k < NrUsers; k++) {
-                int i = (currentRRIndex + k) % NrUsers;
+        for (int k = 0; k < NrUsers; k++) {
+            int i = (currentRRIndex + k) % NrUsers;
+            if (nextChannel >= NrOfChannels) {
+                break;
+            }
 
-                if (channelsRemaining == 0) {
-                    break;
-                }
+            int neededChannels = q[i] - channelsAssigned[i];
+            if (neededChannels > 0) {
+                int weight = userWeights[i] > 0 ? userWeights[i] : 1;
+                int toAssign = std::min(neededChannels, std::min(weight, NrOfChannels - nextChannel));
 
-                int needed = q[i] - NrBlocks[i];
-                if (needed > 0) {
-                    int weight = userWeights[i] > 0 ? userWeights[i] : 1;
-                    int toAllocate = std::min(needed, std::min(weight, channelsRemaining));
+                for (int ch = 0; ch < toAssign; ch++) {
+                    int c = nextChannel++;
+                    channelsAssigned[i]++;
+                    totalChannelsAllocated[i]++;
 
-                    if (toAllocate > 0) {
-                        NrBlocks[i] += toAllocate;
-                        totalChannelsAllocated[i] += toAllocate;
-                        channelsRemaining -= toAllocate;
-                        progress = true;
+                    int cap = useChannelFading ? channelCapacity[i][c] : 1;
+                    if (cap > 0) {
+                        NrBlocks[i] += 1;
+                    } else {
+                        totalFadedChannels++;
                     }
                 }
-            }
-        }
-    } else {
-        // Aceeasi logica WRR (blind la calitatea semnalului), rulata peste canale cu fading
-        // pentru o comparatie directa si corecta cu Proportional Fair.
-        int nextChannel = 0;
-        bool progress = true;
-        while (nextChannel < NrOfChannels && progress) {
-            progress = false;
-
-            for (int k = 0; k < NrUsers; k++) {
-                int i = (currentRRIndex + k) % NrUsers;
-
-                if (nextChannel >= NrOfChannels) {
-                    break;
-                }
-
-                int weight = userWeights[i] > 0 ? userWeights[i] : 1;
-                for (int ch = 0; ch < weight && nextChannel < NrOfChannels && (q[i] - NrBlocks[i]) > 0; ch++) {
-                    int c = nextChannel++;
-                    totalChannelsAllocated[i]++;
-                    int cap = channelCapacity[i][c];
-                    int sent = std::min(q[i] - NrBlocks[i], cap);
-                    NrBlocks[i] += sent;
+                if (toAssign > 0) {
                     progress = true;
                 }
             }
         }
-        channelsRemaining = NrOfChannels - nextChannel;
     }
 
-        currentRRIndex = (currentRRIndex + 1) % NrUsers;
+    currentRRIndex = (currentRRIndex + 1) % NrUsers;
 
     EV << "Scheduler WRR T=" << simTime() << " [Ciclu " << totalCycles << "]: Alocare=[";
     for (int i = 0; i < NrUsers; i++) {
-        EV << " U" << i << ":" << NrBlocks[i] << "bl (q=" << q[i] << ",w=" << userWeights[i] << ")";
+        EV << " U" << i << ":" << NrBlocks[i] << "/" << channelsAssigned[i]
+           << "ch (q=" << q[i] << ",w=" << userWeights[i] << ")";
     }
-    EV << " ] Canale ramase libere=" << channelsRemaining << endl;
+    EV << " ] Canale ramase libere=" << (NrOfChannels - nextChannel) << endl;
 }
 
 void Scheduler::scheduleProportionalFair()
 {
-    // Resetam alocarea pentru ciclul curent
     for (int i = 0; i < NrUsers; i++) {
         NrBlocks[i] = 0;
     }
@@ -304,51 +268,68 @@ void Scheduler::scheduleProportionalFair()
         totalQueued += q[i];
     }
 
+    double alpha = (pfWindow > 1.0) ? (1.0 / pfWindow) : 0.02;
     int channelsUsed = 0;
 
     if (totalQueued > 0) {
-        // Proportional Fair pe fiecare canal radio:
-        // Alege utilizatorul activ care maximizeaza R_i,c(t) / R_bar_i(t)
+        // OFDMA Weighted Proportional Fair:
+        // Pe fiecare canal radio c = 0..NrOfChannels-1, alegem utilizatorul cu pachete in asteptare
+        // si canal utilizabil (cap == 1) care maximizeaza:
+        //   Metric_{i,c} = w_i * cap / ((1 - alpha) * R_bar_i + alpha * NrBlocks_i)
+        // Actualizarea numitorului cu NrBlocks_i deja alocate in TTI-ul curent corespunde
+        // maximizarii exacte a utilitatii logaritmice sum_i w_i * ln(R_bar_i(t+1)) si previne
+        // acapararea tuturor celor 10 canale de un singur utilizator in acelasi TTI.
         for (int c = 0; c < NrOfChannels; c++) {
             int bestUser = -1;
             double bestMetric = -1.0;
             double bestInstQuality = -1.0;
+            bool anyBacklogged = false;
 
-            for (int i = 0; i < NrUsers; i++) {
+            for (int k = 0; k < NrUsers; k++) {
+                int i = (currentRRIndex + k) % NrUsers;
                 int needed = q[i] - NrBlocks[i];
-                int cap = channelCapacity[i][c];
-                if (needed > 0 && cap > 0) {
-                    double effRate = (double)std::min(needed, cap);
-                    double denom = avgThroughput[i] > 1e-3 ? avgThroughput[i] : 1e-3;
-                    double metric = effRate / denom;
+                if (needed > 0) {
+                    anyBacklogged = true;
+                    int cap = useChannelFading ? channelCapacity[i][c] : 1;
+                    if (cap > 0) {
+                        double weight = useWeightsInPF ? (double)std::max(1, userWeights[i]) : 1.0;
+                        double effAvg = (1.0 - alpha) * avgThroughput[i] + alpha * (double)NrBlocks[i];
+                        if (effAvg < 1e-4) {
+                            effAvg = 1e-4;
+                        }
+                        double metric = (weight * (double)cap) / effAvg;
+                        double qInst = useChannelFading ? instChannelQuality[i][c] : 1.0;
 
-                    if (metric > bestMetric ||
-                        (metric == bestMetric && instChannelQuality[i][c] > bestInstQuality)) {
-                        bestMetric = metric;
-                        bestInstQuality = instChannelQuality[i][c];
-                        bestUser = i;
+                        if (metric > bestMetric + 1e-12 ||
+                            (std::abs(metric - bestMetric) <= 1e-12 && qInst > bestInstQuality)) {
+                            bestMetric = metric;
+                            bestInstQuality = qInst;
+                            bestUser = i;
+                        }
                     }
                 }
             }
 
             if (bestUser != -1) {
-                int needed = q[bestUser] - NrBlocks[bestUser];
-                int sent = std::min(needed, channelCapacity[bestUser][c]);
-                NrBlocks[bestUser] += sent;
+                NrBlocks[bestUser] += 1;
                 totalChannelsAllocated[bestUser]++;
                 channelsUsed++;
+            } else if (anyBacklogged) {
+                // Toti utilizatorii care aveau pachete in coada erau in deep fade pe canalul c
+                totalFadedChannels++;
             }
         }
     }
 
-    // Actualizam media mobila exponentiala R_bar[i] pentru fiecare utilizator
-    double alpha = (pfWindow > 1.0) ? (1.0 / pfWindow) : 0.02;
+    // Actualizam media mobila exponentiala R_bar[i] la finalul TTI-ului
     for (int i = 0; i < NrUsers; i++) {
         avgThroughput[i] = (1.0 - alpha) * avgThroughput[i] + alpha * (double)NrBlocks[i];
-        if (avgThroughput[i] < 1e-3) {
-            avgThroughput[i] = 1e-3;
+        if (avgThroughput[i] < 1e-4) {
+            avgThroughput[i] = 1e-4;
         }
     }
+
+    currentRRIndex = (currentRRIndex + 1) % NrUsers;
 
     EV << "Scheduler PF T=" << simTime() << " [Ciclu " << totalCycles << "]: Alocare=[";
     for (int i = 0; i < NrUsers; i++) {
@@ -363,37 +344,47 @@ void Scheduler::finish()
     double sumX = 0.0;
     double sumX2 = 0.0;
     long totalBlocksAll = 0;
+    long totalChannelsAll = 0;
     for (int i = 0; i < NrUsers; i++) {
         double x = (double)totalBlocksAllocated[i];
         sumX += x;
         sumX2 += x * x;
         totalBlocksAll += totalBlocksAllocated[i];
+        totalChannelsAll += totalChannelsAllocated[i];
     }
     double jainsIndex = (NrUsers > 0 && sumX2 > 0.0) ? ((sumX * sumX) / (NrUsers * sumX2)) : 0.0;
 
-    EV << "=== Scheduler Finish (" << schedulingType << ") ===" << endl;
-    EV << "UseChannelFading: " << (useChannelFading ? "true" : "false") << endl;
-    EV << "Total cicluri de scheduling executate: " << totalCycles << endl;
-    EV << "Total blocuri (pachete) alocate tuturor utilizatorilor: " << totalBlocksAll << endl;
-    EV << "Jain's Fairness Index: " << jainsIndex << endl;
+    recordScalar("totalCycles", (double)totalCycles);
+    recordScalar("totalBlocksAllocatedAll", (double)totalBlocksAll);
+    recordScalar("totalChannelsAllocatedAll", (double)totalChannelsAll);
+    recordScalar("totalFadedChannels", (double)totalFadedChannels);
+    recordScalar("jainsFairnessIndex", jainsIndex);
     for (int i = 0; i < NrUsers; i++) {
-        EV << "User[" << i << "] (Pondere " << userWeights[i]
-           << ", AvgChanQ=" << avgChannelQuality[i] << "): canale alocate = "
-           << totalChannelsAllocated[i] << ", total blocuri alocate = "
-           << totalBlocksAllocated[i] << endl;
+        recordScalar(("blocksAllocatedUser" + std::to_string(i)).c_str(), (double)totalBlocksAllocated[i]);
+        recordScalar(("channelsAllocatedUser" + std::to_string(i)).c_str(), (double)totalChannelsAllocated[i]);
     }
 
-    // Salvam rezultatele intr-un fisier
+    EV << "=== Scheduler Finish (" << schedulingType << ") ===" << endl;
+    EV << "UseChannelFading: " << (useChannelFading ? "true" : "false") << endl;
+    EV << "Total cicluri: " << totalCycles
+       << ", Canale folosite/incercate: " << totalChannelsAll
+       << ", Blocuri livrate: " << totalBlocksAll
+       << ", Canale pierdute in fade: " << totalFadedChannels << endl;
+    EV << "Jain's Fairness Index: " << jainsIndex << endl;
+
     std::ofstream outFile("results_scheduler.txt");
     if (outFile.is_open()) {
         outFile << "SchedulingType=" << schedulingType << std::endl;
         outFile << "UseChannelFading=" << (useChannelFading ? "true" : "false") << std::endl;
+        outFile << "UseWeightsInPF=" << (useWeightsInPF ? "true" : "false") << std::endl;
         outFile << "TotalCycles=" << totalCycles << std::endl;
+        outFile << "TotalChannelsAllocatedAll=" << totalChannelsAll << std::endl;
         outFile << "TotalBlocksAllocatedAll=" << totalBlocksAll << std::endl;
+        outFile << "TotalFadedChannels=" << totalFadedChannels << std::endl;
         outFile << "JainsFairnessIndex=" << jainsIndex << std::endl;
         for (int i = 0; i < NrUsers; i++) {
             outFile << "User[" << i << "]: Weight=" << userWeights[i]
-                    << ", AvgChannelQuality=" << avgChannelQuality[i]
+                    << ", ProbGoodChannel=" << probGoodChannel[i]
                     << ", TotalChannelsAllocated=" << totalChannelsAllocated[i]
                     << ", TotalBlocksAllocated=" << totalBlocksAllocated[i] << std::endl;
         }

@@ -80,6 +80,7 @@ void Source::handleMessage(cMessage *msg)
 void Source::finish()
 {
     int userIndex = getParentModule()->getIndex();
+    recordScalar("packetsGenerated", (double)numSentPackets);
     EV << "=== Source User[" << userIndex << "] Finish ===" << endl;
     EV << "Total pachete generate: " << numSentPackets << endl;
     EV << "Timp final simulare: " << simTime() << " s" << endl;

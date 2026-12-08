@@ -49,12 +49,15 @@ private:
 
     // Parametri si stare pentru Proportional Fair (PF) & modelul de canal radio
     std::string schedulingType;             // "WRR" sau "PF"
-    bool useChannelFading;                  // Activeaza calitatea variabila a canalului radio
+    bool useChannelFading;                  // Activeaza fading-ul Rayleigh (0 sau 1 pachet/canal)
+    bool useWeightsInPF;                    // Activeaza Weighted PF (w_i * R_{i,c} / R_bar_i)
     double pfWindow;                        // Fereastra de mediere (tc) pentru PF
-    double avgChannelQuality[MAX_USERS];    // Calitatea medie a semnalului per user (distanta/SNR)
-    double instChannelQuality[MAX_USERS][MAX_CHANNELS]; // Calitatea instantanee pe canal
-    int channelCapacity[MAX_USERS][MAX_CHANNELS];       // Capacitatea instantanee in pachete (0..3)
+    double probGoodChannel[MAX_USERS];      // Probabilitatea ca un canal sa fie utilizabil (cap=1)
+    double avgChannelQuality[MAX_USERS];    // SNR mediu Rayleigh corespunzator lui probGoodChannel
+    double instChannelQuality[MAX_USERS][MAX_CHANNELS]; // SNR instantaneu pe canal
+    int channelCapacity[MAX_USERS][MAX_CHANNELS];       // Capacitatea instantanee in pachete (0 sau 1)
     double avgThroughput[MAX_USERS];        // Media mobila a throughput-ului R_bar[i] pentru PF
+    long totalFadedChannels;                // Statistici: canale irosite din cauza deep fade-ului
 
     void generateChannelRates();
     void scheduleWeightedRoundRobin();

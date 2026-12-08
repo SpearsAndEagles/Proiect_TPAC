@@ -14,7 +14,10 @@
 //
 
 #include "Sink.h"
+#include <algorithm>
 #include <fstream>
+#include <numeric>
+#include <string>
 
 Define_Module(Sink);
 
@@ -27,6 +30,7 @@ void Sink::initialize()
     for (int i = 0; i < 10; i++)
     {
         packetsPerUser[i] = 0;
+        lifetimesPerUser[i].clear();
     }
 }
 
@@ -48,6 +52,7 @@ void Sink::handleMessage(cMessage *msg)
     if (userIndex >= 0 && userIndex < 10)
     {
         packetsPerUser[userIndex]++;
+        lifetimesPerUser[userIndex].push_back(lifetime.dbl());
     }
 
     emit(lifetimeSignal, lifetime);
@@ -62,19 +67,43 @@ void Sink::finish()
 {
     EV << "=== Sink Finish ===" << endl;
     EV << "Total pachete receptionate: " << totalPacketsReceived << endl;
-    for (int i = 0; i < gateSize && i < 10; i++)
-    {
-        EV << "Pachete receptionate de la User[" << i << "]: " << packetsPerUser[i] << endl;
-    }
+    recordScalar("totalPacketsReceived", (double)totalPacketsReceived);
 
     std::ofstream outFile("results_sink.txt");
     if (outFile.is_open())
     {
         outFile << "TotalPacketsReceived=" << totalPacketsReceived << std::endl;
-        for (int i = 0; i < gateSize && i < 10; i++)
+    }
+
+    for (int i = 0; i < gateSize && i < 10; i++)
+    {
+        double meanLatency = 0.0;
+        double maxLatency = 0.0;
+        if (!lifetimesPerUser[i].empty())
         {
-            outFile << "User[" << i << "]=" << packetsPerUser[i] << std::endl;
+            double sum = std::accumulate(lifetimesPerUser[i].begin(), lifetimesPerUser[i].end(), 0.0);
+            meanLatency = sum / lifetimesPerUser[i].size();
+            maxLatency = *std::max_element(lifetimesPerUser[i].begin(), lifetimesPerUser[i].end());
         }
+
+        recordScalar(("meanLifetimeUser" + std::to_string(i)).c_str(), meanLatency, "s");
+        recordScalar(("maxLifetimeUser" + std::to_string(i)).c_str(), maxLatency, "s");
+        recordScalar(("packetsUser" + std::to_string(i)).c_str(), (double)packetsPerUser[i]);
+
+        EV << "User[" << i << "]: packets=" << packetsPerUser[i]
+           << ", meanLatency=" << (meanLatency * 1000.0) << " ms"
+           << ", maxLatency=" << (maxLatency * 1000.0) << " ms" << endl;
+
+        if (outFile.is_open())
+        {
+            outFile << "User[" << i << "]: Packets=" << packetsPerUser[i]
+                    << ", MeanLatency_ms=" << (meanLatency * 1000.0)
+                    << ", MaxLatency_ms=" << (maxLatency * 1000.0) << std::endl;
+        }
+    }
+
+    if (outFile.is_open())
+    {
         outFile.close();
     }
 }
