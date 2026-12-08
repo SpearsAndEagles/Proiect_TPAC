@@ -204,6 +204,7 @@ def plot_goodput_and_fading(s1, s2, out_path):
 
 
 def main():
+    s0 = load_scenario_csv("baseline_results.csv")
     s1 = load_scenario_csv("scenario1_results.csv")
     s2 = load_scenario_csv("scenario2_results.csv")
 
@@ -212,6 +213,21 @@ def main():
         "User 1 — Medium Priority (Weight 2, 75% channel availability)",
         "User 2 — Low Priority (Weight 1, 75% channel availability)",
     ]
+
+    labels_s0 = [
+        "User 0 — High Priority (Weight 3)",
+        "User 1 — Medium Priority (Weight 2)",
+        "User 2 — Low Priority (Weight 1)",
+    ]
+    
+    plot_latency_chart(
+        s0["WRR"],
+        title="Baseline Scenario — Weighted Round Robin: Mean Latency vs. Network Load",
+        out_path="scen0_wrr_latency.png",
+        user_labels=labels_s0,
+    )
+
+
     plot_latency_chart(
         s1["WRR"],
         title="Scenario 1 — Weighted Round Robin: Mean Latency vs. Network Load",
